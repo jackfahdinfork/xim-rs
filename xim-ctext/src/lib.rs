@@ -120,13 +120,18 @@ macro_rules! decode {
 }
 
 pub fn compound_text_to_utf8(bytes: &[u8]) -> Result<String, DecodeError> {
-    let split: Vec<&[u8]> = bytes.split(|&b| b == 0x1b).collect();
-
-    let mut result = String::new();
+    let mut split = bytes.split(|&b| b == 0x1b);
+    // Only chunks following ESC start with an encoding designation.
+    let prefix = split.next().unwrap_or_default();
+    let mut result = encoding_rs::mem::decode_latin1(prefix).into_owned();
 
     for chunk in split {
         let mut iter = chunk.iter();
         match (iter.next(), iter.next()) {
+            // ESC ( B returns to ASCII, possibly followed by more text.
+            (Some(b'('), Some(b'B')) => {
+                result.push_str(&encoding_rs::mem::decode_latin1(iter.as_slice()));
+            }
             // UTF-8
             (Some(0x25), Some(0x47)) => {
                 let left = iter.as_slice().to_vec();
@@ -286,6 +291,12 @@ mod tests {
             27, 36, 40, 66, 67, 78, 36, 67, 36, 70, 36, 107, 36, 68, 36, 98, 36, 106, 27, 40, 66,
         ];
         assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
+    }
+
+    #[test]
+    fn ascii_designation_preserves_surrounding_text() {
+        let mixed = b"(B: \x1b$(BEl5~\x1b(B!";
+        assert_eq!(crate::compound_text_to_utf8(mixed).unwrap(), "(B: 東京!");
     }
 
     #[test]
