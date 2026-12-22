@@ -1,0 +1,35 @@
+name: ZzClawTerm XIM
+
+on:
+  push:
+    branches: [zzclawterm]
+  pull_request:
+    branches: [zzclawterm]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install X11 test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libxcb1-dev
+      - name: Build and test workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo build --workspace --all-features
+          cargo check --locked --workspace --all-features --all-targets
+          cargo test --locked --workspace --all-features
+          cargo test --locked -p zed-xim --lib --no-default-features --features client
+          cargo clippy --locked --workspace --all-features --all-targets
+      - name: Run XIM lifecycle tests on an isolated display
+        run: |
+          xvfb-run -a sh -c 'XIM_TEST_DISPLAY="$DISPLAY" cargo test --locked --features x11rb-client,x11rb-xcb --test x11_lifecycle -- --ignored --test-threads=1'
