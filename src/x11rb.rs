@@ -396,6 +396,22 @@ pub struct X11rbClient<C: HasConnection> {
 }
 
 #[cfg(feature = "x11rb-client")]
+impl<C: HasConnection> Drop for X11rbClient<C> {
+    fn drop(&mut self) {
+        // The application can keep using the connection after a failed handshake.
+        // Do not deliver a late cleanup error to the next client on that connection.
+        let conn = self.conn();
+        match conn.destroy_window(self.client_window) {
+            Ok(cookie) => cookie.ignore_error(),
+            Err(_) => log::debug!("Could not release XIM client window"),
+        }
+        if conn.flush().is_err() {
+            log::debug!("Could not flush XIM client window cleanup");
+        }
+    }
+}
+
+#[cfg(feature = "x11rb-client")]
 impl<C: HasConnection> X11rbClient<C> {
     pub fn init(
         has_conn: C,
@@ -404,22 +420,6 @@ impl<C: HasConnection> X11rbClient<C> {
     ) -> Result<Self, ClientError> {
         let conn = has_conn.conn();
         let screen = &conn.setup().roots[screen_num];
-        let client_window = conn.generate_id()?;
-
-        conn.create_window(
-            COPY_DEPTH_FROM_PARENT,
-            client_window,
-            screen.root,
-            0,
-            0,
-            1,
-            1,
-            0,
-            WindowClass::INPUT_ONLY,
-            screen.root_visual,
-            &Default::default(),
-        )?;
-
         let var = std::env::var("XMODIFIERS").ok();
         let var = var.as_ref().and_then(|n| n.strip_prefix("@im="));
         let im_name = im_name.or(var).ok_or(ClientError::NoXimServer)?;
@@ -454,17 +454,24 @@ impl<C: HasConnection> X11rbClient<C> {
 
                 if let Some(name) = name.strip_prefix("@server=") {
                     if name == im_name {
-                        conn.convert_selection(
+                        let client_window = conn.generate_id()?;
+
+                        conn.create_window(
+                            COPY_DEPTH_FROM_PARENT,
                             client_window,
-                            server_atom,
-                            atoms.TRANSPORT,
-                            atoms.TRANSPORT,
-                            CURRENT_TIME,
-                        )?;
+                            screen.root,
+                            0,
+                            0,
+                            1,
+                            1,
+                            0,
+                            WindowClass::INPUT_ONLY,
+                            screen.root_visual,
+                            &Default::default(),
+                        )?
+                        .check()?;
 
-                        conn.flush()?;
-
-                        return Ok(Self {
+                        let client = Self {
                             has_conn,
                             atoms,
                             server_atom,
@@ -476,7 +483,18 @@ impl<C: HasConnection> X11rbClient<C> {
                             client_window,
                             sequence: 0,
                             buf: Vec::with_capacity(1024),
-                        });
+                        };
+                        client.conn().convert_selection(
+                            client_window,
+                            server_atom,
+                            client.atoms.TRANSPORT,
+                            client.atoms.TRANSPORT,
+                            CURRENT_TIME,
+                        )?;
+
+                        client.conn().flush()?;
+
+                        return Ok(client);
                     }
                 }
             }
