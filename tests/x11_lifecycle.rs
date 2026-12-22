@@ -2,9 +2,15 @@
 
 use std::rc::Rc;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass};
+use x11rb::protocol::xproto::{
+    AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass,
+};
 use x11rb::wrapper::ConnectionExt as _;
 use zed_xim::x11rb::X11rbClient;
+use zed_xim::{Client, ClientError, ClientHandler};
+
+struct Handler;
+impl<C: Client> ClientHandler<C> for Handler {}
 
 /// Run on a dedicated Xvfb display: this fixture owns the root's XIM_SERVERS.
 #[test]
@@ -39,7 +45,7 @@ fn failed_and_successful_clients_release_only_their_transport_windows() {
             0,
             WindowClass::INPUT_ONLY,
             0,
-            &CreateWindowAux::new(),
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
         )
         .unwrap()
         .check()
@@ -78,14 +84,38 @@ fn failed_and_successful_clients_release_only_their_transport_windows() {
         assert_eq!(children(), initial);
     }
     // The application's connection and the input method's window remain usable.
-    connection
+    let mask = connection
         .get_window_attributes(server_window)
         .unwrap()
         .reply()
-        .unwrap();
+        .unwrap()
+        .your_event_mask;
+    assert!(mask.contains(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY));
+    let mut client = X11rbClient::init(connection.clone(), screen, Some("xim-test")).unwrap();
     connection
         .destroy_window(server_window)
         .unwrap()
         .check()
         .unwrap();
+    let mut disconnected = false;
+    while let Some(event) = connection.poll_for_event().unwrap() {
+        if matches!(
+            client.filter_event(&event, &mut Handler),
+            Err(ClientError::NoXimServer)
+        ) {
+            disconnected = true;
+            break;
+        }
+    }
+    assert!(
+        disconnected,
+        "server owner destruction must invalidate the client"
+    );
+    drop(client);
+    assert_eq!(children().len(), initial.len() - 1);
+    assert!(matches!(
+        X11rbClient::init(connection.clone(), screen, Some("xim-test")),
+        Err(ClientError::NoXimServer)
+    ));
+    assert_eq!(children().len(), initial.len() - 1);
 }

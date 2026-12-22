@@ -6,6 +6,7 @@
 //! [`x11rb`]: https://crates.io/crates/x11rb
 
 use alloc::format;
+#[cfg(feature = "x11rb-server")]
 use alloc::string::String;
 use alloc::vec::Vec;
 use std::{convert::TryInto, rc::Rc, sync::Arc};
@@ -441,66 +442,77 @@ impl<C: HasConnection> X11rbClient<C> {
             .reply()?;
 
         if server_reply.type_ != u32::from(AtomEnum::ATOM) || server_reply.format != 32 {
-            Err(ClientError::InvalidReply)
-        } else {
-            for server_atom in server_reply.value32().ok_or(ClientError::InvalidReply)? {
-                let server_owner = conn.get_selection_owner(server_atom)?.reply()?.owner;
-                let name = conn.get_atom_name(server_atom)?.reply()?.name;
-
-                let name = match String::from_utf8(name) {
-                    Ok(name) => name,
-                    _ => continue,
-                };
-
-                if let Some(name) = name.strip_prefix("@server=") {
-                    if name == im_name {
-                        let client_window = conn.generate_id()?;
-
-                        conn.create_window(
-                            COPY_DEPTH_FROM_PARENT,
-                            client_window,
-                            screen.root,
-                            0,
-                            0,
-                            1,
-                            1,
-                            0,
-                            WindowClass::INPUT_ONLY,
-                            screen.root_visual,
-                            &Default::default(),
-                        )?
-                        .check()?;
-
-                        let client = Self {
-                            has_conn,
-                            atoms,
-                            server_atom,
-                            server_owner_window: server_owner,
-                            im_attributes: AHashMap::with_hasher(Default::default()),
-                            ic_attributes: AHashMap::with_hasher(Default::default()),
-                            im_window: x11rb::NONE,
-                            transport_max: 20,
-                            client_window,
-                            sequence: 0,
-                            buf: Vec::with_capacity(1024),
-                        };
-                        client.conn().convert_selection(
-                            client_window,
-                            server_atom,
-                            client.atoms.TRANSPORT,
-                            client.atoms.TRANSPORT,
-                            CURRENT_TIME,
-                        )?;
-
-                        client.conn().flush()?;
-
-                        return Ok(client);
-                    }
-                }
-            }
-
-            Err(ClientError::NoXimServer)
+            return Err(ClientError::InvalidReply);
         }
+
+        for server_atom in server_reply.value32().ok_or(ClientError::InvalidReply)? {
+            let name = conn.get_atom_name(server_atom)?.reply()?.name;
+            if name.strip_prefix(b"@server=") != Some(im_name.as_bytes()) {
+                continue;
+            }
+            let server_owner = conn.get_selection_owner(server_atom)?.reply()?.owner;
+            if server_owner == x11rb::NONE {
+                continue;
+            }
+            Self::watch_window(conn, server_owner)?;
+            let client_window = conn.generate_id()?;
+
+            conn.create_window(
+                COPY_DEPTH_FROM_PARENT,
+                client_window,
+                screen.root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                screen.root_visual,
+                &Default::default(),
+            )?
+            .check()?;
+
+            let client = Self {
+                has_conn,
+                atoms,
+                server_atom,
+                server_owner_window: server_owner,
+                im_attributes: AHashMap::with_hasher(Default::default()),
+                ic_attributes: AHashMap::with_hasher(Default::default()),
+                im_window: x11rb::NONE,
+                transport_max: 20,
+                client_window,
+                sequence: 0,
+                buf: Vec::with_capacity(1024),
+            };
+            client.conn().convert_selection(
+                client_window,
+                server_atom,
+                client.atoms.TRANSPORT,
+                client.atoms.TRANSPORT,
+                CURRENT_TIME,
+            )?;
+
+            client.conn().flush()?;
+
+            return Ok(client);
+        }
+
+        Err(ClientError::NoXimServer)
+    }
+
+    fn watch_window(conn: &C::Connection, window: Window) -> Result<(), ClientError> {
+        // The application may already listen for other events on this connection.
+        let mask = conn.get_window_attributes(window)?.reply()?.your_event_mask;
+        if !mask.contains(EventMask::STRUCTURE_NOTIFY) {
+            conn.change_window_attributes(
+                window,
+                &x11rb::protocol::xproto::ChangeWindowAttributesAux::default()
+                    .event_mask(mask | EventMask::STRUCTURE_NOTIFY),
+            )?
+            .check()?;
+        }
+        Ok(())
     }
 
     pub fn filter_event(
@@ -510,6 +522,9 @@ impl<C: HasConnection> X11rbClient<C> {
     ) -> Result<bool, ClientError> {
         match e {
             Event::SelectionNotify(e) if e.requestor == self.client_window => {
+                if e.property == x11rb::NONE {
+                    return Err(ClientError::InvalidReply);
+                }
                 if e.property == self.atoms.LOCALES {
                     // TODO: set locale
                     let _locale = self
@@ -569,6 +584,12 @@ impl<C: HasConnection> X11rbClient<C> {
                         minor,
                         max
                     );
+                    if im_window == x11rb::NONE {
+                        return Err(ClientError::InvalidReply);
+                    }
+                    if im_window != self.server_owner_window {
+                        Self::watch_window(self.conn(), im_window)?;
+                    }
                     self.im_window = im_window;
                     self.transport_max = max as usize;
                     self.send_req(Request::Connect {
@@ -584,6 +605,12 @@ impl<C: HasConnection> X11rbClient<C> {
                 } else {
                     Ok(false)
                 }
+            }
+            Event::DestroyNotify(event)
+                if event.window == self.server_owner_window
+                    || (self.im_window != x11rb::NONE && event.window == self.im_window) =>
+            {
+                Err(ClientError::NoXimServer)
             }
             Event::Error(ref err)
                 if err.error_kind == x11rb::protocol::ErrorKind::Window
