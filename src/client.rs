@@ -142,8 +142,7 @@ pub fn handle_request<C: ClientCore>(
         } => {
             let preedit_string =
                 xim_ctext::compound_text_to_utf8(&preedit_string).expect("Encoding error");
-            handler.handle_reset_ic(client, input_method_id, input_context_id, &preedit_string);
-            Ok(())
+            handler.handle_reset_ic(client, input_method_id, input_context_id, &preedit_string)
         }
         Request::Error { code, detail, .. } => Err(ClientError::XimError(code, detail)),
         Request::ForwardEvent {
@@ -603,5 +602,68 @@ pub trait ClientHandler<C: Client> {
         preedit_text: &str,
     ) -> Result<(), ClientError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handle_request;
+    use crate::{
+        AHashMap, Attr, AttributeName, Client, ClientCore, ClientError, ClientHandler, Request,
+        XEvent,
+    };
+    use alloc::vec::Vec;
+
+    #[derive(Default)]
+    struct Transport {
+        attributes: AHashMap<AttributeName, u16>,
+    }
+
+    impl ClientCore for Transport {
+        type XEvent = XEvent;
+        fn set_attrs(&mut self, _: Vec<Attr>, _: Vec<Attr>) {}
+        fn ic_attributes(&self) -> &AHashMap<AttributeName, u16> {
+            &self.attributes
+        }
+        fn im_attributes(&self) -> &AHashMap<AttributeName, u16> {
+            &self.attributes
+        }
+        fn serialize_event(&self, event: &XEvent) -> XEvent {
+            event.clone()
+        }
+        fn deserialize_event(&self, event: &XEvent) -> XEvent {
+            event.clone()
+        }
+        fn send_req(&mut self, _: Request) -> Result<(), ClientError> {
+            Ok(())
+        }
+    }
+
+    struct Handler;
+
+    impl<C: Client> ClientHandler<C> for Handler {
+        fn handle_reset_ic(
+            &mut self,
+            _: &mut C,
+            _: u16,
+            _: u16,
+            _: &str,
+        ) -> Result<(), ClientError> {
+            Err(ClientError::InvalidReply)
+        }
+    }
+
+    #[test]
+    fn reset_callback_failure_reaches_connection_owner() {
+        let result = handle_request(
+            &mut Transport::default(),
+            &mut Handler,
+            Request::ResetIcReply {
+                input_method_id: 1,
+                input_context_id: 2,
+                preedit_string: Vec::new(),
+            },
+        );
+        assert!(matches!(result, Err(ClientError::InvalidReply)));
     }
 }
