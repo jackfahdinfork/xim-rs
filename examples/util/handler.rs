@@ -1,7 +1,7 @@
 use std::convert::TryInto;
 
-use xim::{AHashMap, Client, ClientError, ClientHandler};
 use xim_parser::{AttributeName, InputStyle, Point};
+use zed_xim::{AHashMap, Client, ClientError, ClientHandler};
 
 #[derive(Default)]
 pub struct ExampleHandler {
@@ -11,16 +11,7 @@ pub struct ExampleHandler {
     pub window: u32,
 }
 
-#[cfg(all(feature = "x11rb-client", not(feature = "xlib-client")))]
-trait ClientAlias = Client<XEvent = x11rb::protocol::xproto::KeyPressEvent>;
-
-#[cfg(all(feature = "xlib-client", not(feature = "x11rb-client")))]
-trait ClientAlias = Client<XEvent = x11_dl::xlib::XKeyPressedEvent>;
-
-#[cfg(all(feature = "xlib-client", feature = "x11rb-client"))]
-trait ClientAlias = Client;
-
-impl<C: ClientAlias> ClientHandler<C> for ExampleHandler {
+impl<C: Client> ClientHandler<C> for ExampleHandler {
     fn handle_connect(&mut self, client: &mut C) -> Result<(), ClientError> {
         log::trace!("Connected");
         client.open("en_US")
@@ -71,20 +62,10 @@ impl<C: ClientAlias> ClientHandler<C> for ExampleHandler {
         _client: &mut C,
         _input_method_id: u16,
         _input_context_id: u16,
-        flag: xim::ForwardEventFlag,
-        xev: C::XEvent,
+        flag: zed_xim::ForwardEventFlag,
+        _xev: C::XEvent,
     ) -> Result<(), ClientError> {
-        #[cfg(all(feature = "x11rb-client", not(feature = "xlib-client")))]
-        let keycode = xev.detail;
-        #[cfg(all(feature = "xlib-client", not(feature = "x11rb-client")))]
-        let keycode = xev.keycode;
-
-        // When both feature are enabled, emit flag only.
-        #[cfg(all(feature = "xlib-client", feature = "x11rb-client"))]
         log::info!("Handle forward event {:?}", flag);
-
-        #[cfg(not(all(feature = "xlib-client", feature = "x11rb-client")))]
-        log::info!("Handle forward event {:?}, {}", flag, keycode);
         Ok(())
     }
 
@@ -163,9 +144,9 @@ impl<C: ClientAlias> ClientHandler<C> for ExampleHandler {
         caret: i32,
         _chg_first: i32,
         _chg_len: i32,
-        _status: xim::PreeditDrawStatus,
+        _status: zed_xim::PreeditDrawStatus,
         preedit_string: &str,
-        feedbacks: Vec<xim::Feedback>,
+        feedbacks: Vec<zed_xim::Feedback>,
     ) -> Result<(), ClientError> {
         let mut caret_string = String::new();
 
